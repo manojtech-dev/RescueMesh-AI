@@ -155,7 +155,8 @@ async function callRescueAi(payload: Record<string, unknown>) {
   if (!aiEndpoint) throw new Error('AI service is not connected yet');
   const response = await fetch(aiEndpoint, { method: 'POST', headers: { 'Content-Type': 'application/json', ...(supabaseKey ? { Authorization: `Bearer ${supabaseKey}`, apikey: supabaseKey } : {}) }, body: JSON.stringify(payload) });
   const result: unknown = await response.json();
-  if (!response.ok || !result || typeof result !== 'object' || !('answer' in result || 'severity' in result)) throw new Error('AI service returned an invalid response');
+  if (!response.ok) throw new Error(result && typeof result === 'object' && 'error' in result && typeof (result as { error?: unknown }).error === 'string' ? (result as { error: string }).error : `AI service request failed (${response.status})`);
+  if (!result || typeof result !== 'object' || !('answer' in result || 'severity' in result)) throw new Error('AI service returned an invalid response');
   return result as Record<string, unknown>;
 }
 
@@ -165,7 +166,8 @@ async function fetchLiveFeeds(): Promise<LiveFeeds> {
   if (!aiEndpoint) return { ...emptyFeeds, messages: ['The live feed gateway is not connected.'] };
   const response = await fetch(aiEndpoint, { method: 'POST', headers: { 'Content-Type': 'application/json', ...(supabaseKey ? { Authorization: `Bearer ${supabaseKey}`, apikey: supabaseKey } : {}) }, body: JSON.stringify({ action: 'feeds' }) });
   const result: unknown = await response.json();
-  if (!response.ok || !result || typeof result !== 'object' || !('status' in result)) throw new Error('Live feed gateway returned an invalid response');
+  if (!response.ok) throw new Error(result && typeof result === 'object' && 'error' in result && typeof (result as { error?: unknown }).error === 'string' ? (result as { error: string }).error : `Live feed gateway request failed (${response.status})`);
+  if (!result || typeof result !== 'object' || !('status' in result)) throw new Error('Live feed gateway returned an invalid response');
   const payload = result as { status?: LiveFeeds['status']; fireHotspots?: FireHotspot[]; floodAlerts?: WeatherWarning[]; weatherWarnings?: WeatherWarning[]; sources?: FeedSource[]; lastUpdated?: string; messages?: string[] };
   return { status: payload.status || 'offline', fireHotspots: Array.isArray(payload.fireHotspots) ? payload.fireHotspots : [], floodAlerts: Array.isArray(payload.floodAlerts) ? payload.floodAlerts : [], weatherWarnings: Array.isArray(payload.weatherWarnings) ? payload.weatherWarnings : [], sources: Array.isArray(payload.sources) ? payload.sources : [], lastUpdated: payload.lastUpdated, messages: Array.isArray(payload.messages) ? payload.messages : [] };
 }

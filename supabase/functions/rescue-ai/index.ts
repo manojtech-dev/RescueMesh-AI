@@ -172,8 +172,14 @@ async function callOpenRouter(messages: Array<{ role: string; content: unknown }
     method: "POST",
     headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiKey}`, "HTTP-Referer": "https://rescuemesh.ai", "X-Title": "RescueMesh AI" },
     body: JSON.stringify({ model: model || Deno.env.get("OPENROUTER_MODEL") || "openai/gpt-4o-mini", messages, temperature: 0.2, response_format: { type: "json_object" } }),
+    signal: AbortSignal.timeout(45000),
   });
-  if (!response.ok) throw new Error(`OpenRouter request failed (${response.status})`);
+  if (!response.ok) {
+    const detail = await response.text().then((text) => { try { const parsed = JSON.parse(text); return String(parsed?.error?.message || text); } catch { return text; } }).catch(() => "");
+    const brief = detail.slice(0, 200);
+    if (response.status === 402) throw new Error(`OpenRouter account has insufficient credits (${response.status}). Top up at openrouter.ai/credits`);
+    throw new Error(`OpenRouter request failed (${response.status})${brief ? `: ${brief}` : ""}`);
+  }
   const payload = await response.json();
   const content = payload?.choices?.[0]?.message?.content;
   if (typeof content !== "string") throw new Error("OpenRouter returned no usable response");
