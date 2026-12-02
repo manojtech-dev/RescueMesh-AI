@@ -180,35 +180,54 @@ async function callOpenRouter(messages: Array<{ role: string; content: unknown }
     if (response.status === 402) throw new Error(`OpenRouter account has insufficient credits (${response.status}). Top up at openrouter.ai/credits`);
     throw new Error(`OpenRouter request failed (${response.status})${brief ? `: ${brief}` : ""}`);
   }
-  const payload = await response.json();
+  const payload = await response.json().catch(() => null);
+  if (payload && typeof payload === "object" && "error" in payload) {
+    const message = (payload as { error?: { message?: unknown } }).error?.message;
+    throw new Error(`OpenRouter error: ${String(message || "unknown error").slice(0, 200)}`);
+  }
   const content = payload?.choices?.[0]?.message?.content;
-  if (typeof content !== "string") throw new Error("OpenRouter returned no usable response");
-  return JSON.parse(content.replace(/^```json\s*/i, "").replace(/\s*```$/, ""));
+  if (typeof content !== "string" || !content.trim()) throw new Error("OpenRouter returned no usable response");
+  const cleaned = content.replace(/^```json\s*/i, "").replace(/\s*```$/, "").trim();
+  try {
+    return JSON.parse(cleaned);
+  } catch {
+    const start = cleaned.indexOf("{");
+    const end = cleaned.lastIndexOf("}");
+    if (start >= 0 && end > start) return JSON.parse(cleaned.slice(start, end + 1));
+    throw new Error("OpenRouter returned content that is not valid JSON");
+  }
 }
 
 Deno.serve(async (request) => {
   if (request.method === "OPTIONS") return new Response(null, { status: 200, headers: corsHeaders });
   try {
     if (request.method !== "POST") return json({ error: "POST required" }, 405);
-    const body = await request.json();
+    const body = await request.json().catch(() => null);
+    if (!body || typeof body !== "object") return json({ error: "Request body must be valid JSON" }, 400);
     if (body.action === "feeds") return json(await liveFeeds());
     if (body.action === "analyze") {
       const incident = body.incident as IncidentInput;
       const prompt = `You are a cautious emergency response analyst. Understand English or Tamil. Return only JSON with keys mode, severity, priority, reasoning, peopleAtRisk, resources, actions, teamType, medicalUrgency, responseUrgency, nextAction. Severity must be Critical, High, Medium, or Low. Priority must be 0-100. Never downgrade a life-threatening report because information is missing; clearly mark uncertainty. Report: ${JSON.stringify(incident)}`;
-      const result = await callOpenRouter([{ role: "system", content: prompt }, { role: "user", content: JSON.stringify(incident) }], body.model);
-      return json(result ? { ...result, mode: "OPENROUTER" } : demoAnalysis(incident));
+      let result: Record<string, unknown> | null = null;
+      let detail: string | undefined;
+      try { result = await callOpenRouter([{ role: "system", content: prompt }, { role: "user", content: JSON.stringify(incident) }], body.model); } catch (error) { detail = error instanceof Error ? error.message : "AI request failed"; }
+      return json(result ? { ...result, mode: "OPENROUTER" } : { ...demoAnalysis(incident), ...(detail ? { detail } : {}) });
     }
     if (body.action === "assistant") {
       const workspace = body.workspace as Workspace;
       const question = typeof body.question === "string" ? body.question : "Summarize the response picture";
-      const result = await callOpenRouter([{ role: "system", content: "You are RescueMesh AI Assistant. Use only the supplied workspace data. Return JSON with keys mode and answer. Be concise, mention uncertainty, and never claim to dispatch teams." }, { role: "user", content: `Workspace: ${JSON.stringify(workspace)}\nQuestion: ${question}` }], body.model);
-      return json(result ? { ...result, mode: "OPENROUTER" } : demoAssistant(workspace, question));
+      let result: Record<string, unknown> | null = null;
+      let detail: string | undefined;
+      try { result = await callOpenRouter([{ role: "system", content: "You are RescueMesh AI Assistant. Use only the supplied workspace data. Return JSON with keys mode and answer. Be concise, mention uncertainty, and never claim to dispatch teams." }, { role: "user", content: `Workspace: ${JSON.stringify(workspace)}\nQuestion: ${question}` }], body.model); } catch (error) { detail = error instanceof Error ? error.message : "AI request failed"; }
+      return json(result ? { ...result, mode: "OPENROUTER" } : { ...demoAssistant(workspace, question), ...(detail ? { detail } : {}) });
     }
     if (body.action === "image") {
       const imageData = typeof body.imageData === "string" ? body.imageData : "";
       if (!imageData) return json({ error: "Image data is required" }, 400);
-      const result = await callOpenRouter([{ role: "user", content: [{ type: "text", text: "Analyze this flood image. Return JSON with keys mode, summary, visibleWaterConditions, possibleRoadInundation, infrastructureDamage, hazards, uncertainty. Never claim exact water depth or identify trapped people from an image alone." }, { type: "image_url", image_url: { url: imageData } }] }], body.model);
-      return json(result ? { ...result, mode: "OPENROUTER" } : { mode: "DEMO MODE", summary: "Image analysis is unavailable without the OpenRouter vision connection.", uncertainty: "A photograph cannot establish exact water depth or verify trapped people." });
+      let result: Record<string, unknown> | null = null;
+      let detail: string | undefined;
+      try { result = await callOpenRouter([{ role: "user", content: [{ type: "text", text: "Analyze this flood image. Return JSON with keys mode, summary, visibleWaterConditions, possibleRoadInundation, infrastructureDamage, hazards, uncertainty. Never claim exact water depth or identify trapped people from an image alone." }, { type: "image_url", image_url: { url: imageData } }] }], body.model); } catch (error) { detail = error instanceof Error ? error.message : "AI request failed"; }
+      return json(result ? { ...result, mode: "OPENROUTER" } : { mode: "DEMO MODE", summary: "Image analysis is unavailable without the OpenRouter vision connection.", uncertainty: "A photograph cannot establish exact water depth or verify trapped people.", ...(detail ? { detail } : {}) });
     }
     return json({ error: "Unknown action" }, 400);
   } catch (error) {
